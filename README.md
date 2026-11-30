@@ -1,5 +1,7 @@
 # gs1-toolkit-rs
 
+[![ci](https://github.com/andrew-myers-collab/gs1-toolkit-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/gs1-toolkit-rs/actions/workflows/ci.yml)
+
 Warehouse and shipping software reads and writes GS1 data every day: GTINs on cases, SSCCs on
 pallets, and GS1-128 element strings that carry lot, expiry, serial, count and weight. Small
 mistakes in this data (a wrong check digit, a missing FNC1 separator, a 30 February expiry) pass
@@ -35,8 +37,7 @@ data, write FNC1 as `<GS>` or send the real 0x1D byte. A leading symbology ident
 
 ## Sample output
 
-Expected output of `cargo run --quiet -- demo`, traced by hand from the code. It was not
-captured from a real run (see Limits).
+Real output of `cargo run --quiet -- demo` from the GitHub Actions run (Linux).
 
 ```text
 == GS1 toolkit demo (synthetic data, reference year 2026) ==
@@ -116,10 +117,9 @@ Raw:  011200000000001210DEMO-LOT-1001<GS>1727113021DEMO-SN-0042
 
 ## Limits
 
-- **Not compiled by the author.** No Rust toolchain was on the build computer. The code, the
-  unit tests and the CLI tests were written and re-read by hand. GitHub Actions
-  (`.github/workflows/ci.yml`) is the first place where `cargo build` and `cargo test` run.
-  The check-digit and date test vectors were cross-checked with an independent script.
+- The code is compiled and tested only in GitHub Actions (`.github/workflows/ci.yml`, Linux and
+  Windows, stable Rust). The check-digit and date test vectors were cross-checked with an
+  independent script.
 - Only the AIs in the table above. Other AIs are rejected as "unknown or unsupported".
 - In the human-readable form, a value that contains `(` cannot be parsed. Use the raw form.
 - No barcode image encoding or decoding; the input is the decoded text.
