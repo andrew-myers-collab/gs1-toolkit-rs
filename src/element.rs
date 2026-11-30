@@ -62,7 +62,7 @@ pub fn validate_value(def: &AiDef, value: &str, ref_year: u32) -> Result<(), Str
         ));
     }
     match def.kind {
-        Kind::Sscc | Kind::Gtin => {
+        Kind::Sscc | Kind::Gtin | Kind::Gln => {
             if !check_digit::all_digits(value) {
                 return Err(format!("AI ({}) {}: '{}' must be digits", def.code, def.title, value));
             }
@@ -79,7 +79,7 @@ pub fn validate_value(def: &AiDef, value: &str, ref_year: u32) -> Result<(), Str
                 return Err(format!("AI ({}) {}: {}", def.code, def.title, e));
             }
         }
-        Kind::Count | Kind::WeightKg(_) => {
+        Kind::Count | Kind::WeightKg(_) | Kind::WeightLb(_) | Kind::Digits => {
             if !check_digit::all_digits(value) {
                 return Err(format!("AI ({}) {}: '{}' must be digits", def.code, def.title, value));
             }
@@ -260,6 +260,9 @@ pub fn describe(e: &Element, ref_year: u32) -> String {
             Err(_) => head,
         },
         Kind::WeightKg(dec) => format!("{} -> {} kg", head, format_weight(&e.value, dec)),
+        Kind::WeightLb(dec) => format!("{} -> {} lb", head, format_weight(&e.value, dec)),
+        Kind::Gln => format!("{} -> GLN, check digit {} OK", head, &e.value[12..13]),
+        Kind::Digits => head,
         Kind::Count => {
             let n = e.value.trim_start_matches('0');
             let n = if n.is_empty() { "0" } else { n };
@@ -424,5 +427,72 @@ mod tests {
         assert_eq!(lines[3], "(3102) NET WEIGHT (kg): 001250 -> 12.50 kg");
         assert_eq!(lines[4], "(37) COUNT: 0024 -> 24 units");
         assert_eq!(lines[5], "(10) BATCH/LOT: LOT-A1");
+    }
+
+    #[test]
+    fn parses_new_ais_in_raw_form() {
+        // 02, 13, 20, 410 and 3202 are predefined; 240, 400 and 420 need FNC1.
+        let raw = "021200000000001213261015200141002000000000113202000500\
+                   240ADD-1\u{1d}400PO-77\u{1d}42090210";
+        let v = parse_raw(raw, Y).unwrap();
+        assert_eq!(codes(&v), vec!["02", "13", "20", "410", "3202", "240", "400", "420"]);
+        assert_eq!(v[2].value, "01");
+        assert_eq!(v[3].value, "0200000000011");
+        assert_eq!(v[7].value, "90210");
+    }
+
+    #[test]
+    fn gln_check_digit_is_checked() {
+        // Vectors were cross-checked with an independent script.
+        for code in ["410", "411", "412", "413", "414"] {
+            assert!(parse(&format!("({}){}", code, "0200000000011"), Y).is_ok(), "{}", code);
+            let err = parse(&format!("({}){}", code, "0200000000012"), Y).unwrap_err();
+            assert!(err.contains("expected 1"), "{}", err);
+        }
+        assert!(parse("(414)020000000001", Y).is_err());
+        assert!(parse("(414)020000000001A", Y).is_err());
+    }
+
+    #[test]
+    fn checks_new_ai_values() {
+        assert!(parse("(02)12000000000013", Y).is_err());
+        assert!(parse("(13)261301", Y).is_err());
+        assert!(parse("(20)1", Y).is_err());
+        assert!(parse("(20)AB", Y).is_err());
+        assert!(parse("(240)A B", Y).is_err());
+        assert!(parse(&format!("(241){}", "P".repeat(31)), Y).is_err());
+        assert!(parse(&format!("(241){}", "P".repeat(30)), Y).is_ok());
+        assert!(parse(&format!("(400){}", "P".repeat(31)), Y).is_err());
+        assert!(parse(&format!("(420){}", "1".repeat(21)), Y).is_err());
+        assert!(parse(&format!("(420){}", "1".repeat(20)), Y).is_ok());
+        assert!(parse("(3300)12345A", Y).is_err());
+    }
+
+    #[test]
+    fn describe_new_kinds() {
+        let v = parse(
+            "(02)12000000000012(13)261015(20)01(414)0200000000011(3202)000500(3301)012345(241)CP-9",
+            Y,
+        )
+        .unwrap();
+        let lines: Vec<String> = v.iter().map(|e| describe(e, Y)).collect();
+        assert_eq!(lines[0], "(02) CONTENT: 12000000000012 -> indicator 1, check digit 2 OK");
+        assert_eq!(lines[1], "(13) PACK DATE: 261015 -> 2026-10-15");
+        assert_eq!(lines[2], "(20) VARIANT: 01");
+        assert_eq!(lines[3], "(414) LOC No.: 0200000000011 -> GLN, check digit 1 OK");
+        assert_eq!(lines[4], "(3202) NET WEIGHT (lb): 000500 -> 5.00 lb");
+        assert_eq!(lines[5], "(3301) GROSS WEIGHT (kg): 012345 -> 1234.5 kg");
+        assert_eq!(lines[6], "(241) CUST. PART No.: CP-9");
+    }
+
+    #[test]
+    fn build_places_fnc1_after_new_variable_ais() {
+        let b = build(
+            &pairs(&[("400", "PO-77"), ("410", "0200000000011"), ("420", "90210"), ("20", "01")]),
+            Y,
+        )
+        .unwrap();
+        assert_eq!(b.raw, "400PO-77\u{1d}410020000000001142090210\u{1d}2001");
+        assert_eq!(b.hri, "(400)PO-77(410)0200000000011(420)90210(20)01");
     }
 }
