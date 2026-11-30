@@ -19,7 +19,7 @@ cargo run --quiet -- check 2000000000015  # validate a GTIN or SSCC
 cargo run --quiet -- parse "(01)12000000000012(17)271130(10)LOT-1"
 cargo run --quiet -- validate samples/batch.txt     # batch check with a summary
 cargo run --quiet -- barcode --out label.svg 01=12000000000012 10=LOT-1
-cargo test                                # unit + CLI integration tests
+cargo test                                # 67 unit + 28 CLI integration tests
 ```
 
 ## Commands
@@ -85,7 +85,8 @@ bars. Without `--out`, the SVG goes to standard output.
   {"ai":"10","title":"BATCH/LOT","value":"LOT-1","text":"(10) BATCH/LOT: LOT-1"}],"errors":[]}
 ```
 
-The real output is on one line; it is wrapped here to fit. `line` is the file line number for
+The real output is on one line; it is wrapped here to fit. The unit test
+`report::tests::json_for_a_valid_line` checks this exact text. `line` is the file line number for
 `validate` and the argument number for `parse`. `errors` lists the parse error and the rule problems.
 
 ## Batch validation
@@ -97,8 +98,7 @@ least one line is invalid, and 2 means the file cannot be read or has no data li
 
 ## Sample output
 
-Real output of `cargo run --quiet -- demo` for version 0.1.0 from the GitHub Actions run (Linux).
-The demo now prints the same text first, then the new sections shown after this block.
+Real output of `cargo run --quiet -- demo` from the GitHub Actions run (Linux).
 
 ```text
 == GS1 toolkit demo (synthetic data, reference year 2026) ==
@@ -142,13 +142,7 @@ Input: 10DEMO-LOT-WITHOUT-FNC1-SEPARATOR17271130
 -- Build an element string --
 HRI:  (01)12000000000012(10)DEMO-LOT-1001(17)271130(21)DEMO-SN-0042
 Raw:  011200000000001210DEMO-LOT-1001<GS>1727113021DEMO-SN-0042
-```
 
-**Pending CI.** The new demo sections below are the expected output. The CLI tests check these
-lines, but no one has run this version yet. Replace this block with real output after the next
-GitHub Actions run.
-
-```text
 -- Association rules (parse --rules) --
 Input: (00)002000000000000011(02)12000000000012(37)24(3301)012345
   (00) SSCC: 002000000000000011 -> extension 0, check digit 1 OK
@@ -183,8 +177,14 @@ line  18  INVALID  (01)12000000000012(02)12000000000029(37)6
 Summary: 7 lines, 3 valid, 4 invalid
 ```
 
-No SVG sample is in the repository yet (pending CI). Run
-`cargo run --quiet -- barcode --out label.svg 01=12000000000012 10=DEMO-LOT-1001` to make one.
+GS1-128 barcode written by the Linux CI job with
+`gs1 barcode --ref-year 2026 --out ci-out/sample-gs1-128.svg 01=12000000000012 17=271130 10=DEMO-LOT-1001 21=DEMO-SN-0042`
+(synthetic data):
+
+![GS1-128 barcode for (01)12000000000012(17)271130(10)DEMO-LOT-1001(21)DEMO-SN-0042](docs/sample-gs1-128.svg)
+
+The Linux CI job also prints `parse --json` and `validate --json` output for the sample data
+and uploads all of it as the `samples` artifact.
 
 ## Design notes
 
@@ -243,9 +243,8 @@ No SVG sample is in the repository yet (pending CI). Run
 ## Limits
 
 - The code is compiled and tested only in GitHub Actions (`.github/workflows/ci.yml`, Linux and
-  Windows, stable Rust). The check-digit and date test vectors were cross-checked with an
-  independent script. The feature round 2 code (new AIs, rules, Digital Link, barcode, JSON,
-  batch) was written without a local compiler and is pending its first CI run.
+  Windows, stable Rust). The last run passed 67 unit tests and 28 CLI tests on both. The
+  check-digit, date and Code 128 test vectors were cross-checked with an independent script.
 - Only the AIs in the table above. Other AIs are rejected as "unknown or unsupported".
 - In the human-readable form, a value that contains `(` cannot be parsed. Use the raw form.
 - No barcode decoding. The SVG encoder does not pick the shortest symbol (no code set A, no
