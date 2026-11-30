@@ -1,3 +1,5 @@
 /target
 **/*.rs.bk
 *.pdb
+# SVG files that 'gs1 barcode --out' writes during a local try-out
+/*.svg
