@@ -22,3 +22,28 @@ jobs:
         run: cargo test --verbose
       - name: Run demo
         run: cargo run --quiet -- demo
+      # Linux only: write sample outputs (synthetic data) and upload them as the "samples" artifact.
+      - name: Write sample outputs
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p ci-out
+          cargo run --quiet -- demo > ci-out/demo-output.txt
+          cargo run --quiet -- barcode --ref-year 2026 --out ci-out/sample-gs1-128.svg \
+            01=12000000000012 17=271130 10=DEMO-LOT-1001 21=DEMO-SN-0042
+          cargo run --quiet -- parse --json --rules --ref-year 2026 \
+            "(01)12000000000012(17)271130(10)DEMO-LOT-1001(21)DEMO-SN-0042" | tee ci-out/parse.json
+          # The sample batch has invalid lines on purpose, so exit code 1 is expected.
+          set +e
+          cargo run --quiet -- validate --json --ref-year 2026 samples/batch.txt > ci-out/validate.json
+          code=$?
+          cargo run --quiet -- validate --ref-year 2026 samples/batch.txt | tail -n 1 | tee ci-out/validate-summary.txt
+          set -e
+          cat ci-out/validate.json
+          test "$code" -eq 1
+      - name: Upload sample outputs
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: samples
+          path: ci-out/
