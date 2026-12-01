@@ -312,3 +312,61 @@ fn demo_shows_new_sections() {
     assert!(o.stdout.contains("Modules: 486\n"));
     assert!(o.stdout.ends_with("Summary: 7 lines, 3 valid, 4 invalid\n"));
 }
+
+// ---- Upgrade round 1 ----
+
+#[test]
+fn cli_escapes_in_validate_parse_and_dl_build() {
+    let p = temp_path("escaped.txt");
+    std::fs::write(&p, "(01)12000000000012(10)LOT\\(1\\)\n").unwrap();
+    let o = gs1(&["validate", "--ref-year", "2026", p.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&p);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert!(o.stdout.contains("line   1  OK       (01)12000000000012(10)LOT\\(1\\)\n"), "{}", o.stdout);
+    assert!(o.stdout.ends_with("Summary: 1 lines, 1 valid, 0 invalid\n"), "{}", o.stdout);
+
+    let o = gs1(&["parse", "--ref-year", "2026", "(01)12000000000012(10)LOT\\(1\\)"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert!(o.stdout.contains("  (10) BATCH/LOT: LOT(1)\n"), "{}", o.stdout);
+
+    let o = gs1(&["dl", "build", "--ref-year", "2026", "01=12000000000012", "10=LOT\\(1\\)"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "https://id.example.com/01/12000000000012/10/LOT%281%29\n");
+    let o = gs1(&["dl", "build", "01=12000000000012", "10=LOT\\x"]);
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert!(o.stdout.contains("bad escape at position 3"), "{}", o.stdout);
+}
+
+#[test]
+fn cli_decode_symbols_exit_codes() {
+    let demo = "105 102 1 12 0 0 0 0 0 12 10 100 36 37 45 47 13 44 47 52 13 99 10 1 102 17 27 11 30 21 100 36 37 45 47 13 51 46 13 99 0 42 90 106";
+    let o = gs1(&["decode-symbols", "--ref-year", "2026", demo]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.starts_with("HRI:  (01)12000000000012(10)DEMO-LOT-1001(17)271130(21)DEMO-SN-0042\n"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("Input: 011200000000001210DEMO-LOT-1001<GS>1727113021DEMO-SN-0042\n"), "{}", o.stdout);
+    assert!(o.stdout.contains("  (17) USE BY OR EXPIRY: 271130 -> 2027-11-30\n"), "{}", o.stdout);
+
+    // Separate arguments work too: 10AB.
+    let o = gs1(&["decode-symbols", "105", "102", "10", "100", "33", "34", "5", "106"]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.starts_with("HRI:  (10)AB\n"), "{}", o.stdout);
+
+    // Bad checksum: exit 1.
+    let bad = demo.replace(" 90 106", " 91 106");
+    let o = gs1(&["decode-symbols", &bad]);
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert!(o.stdout.contains("INVALID  check symbol is 91; expected 90"), "{}", o.stdout);
+
+    // Usage errors: exit 2.
+    let o = gs1(&["decode-symbols"]);
+    assert_eq!(o.code, 2);
+    let o = gs1(&["decode-symbols", "105 x 106"]);
+    assert_eq!(o.code, 2);
+    assert!(o.stderr.contains("'x' is not a symbol value"), "{}", o.stderr);
+    let o = gs1(&["decode-symbols", "--frob", "105"]);
+    assert_eq!(o.code, 2);
+}

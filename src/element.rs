@@ -79,6 +79,11 @@ pub fn validate_value(def: &AiDef, value: &str, ref_year: u32) -> Result<(), Str
                 return Err(format!("AI ({}) {}: {}", def.code, def.title, e));
             }
         }
+        Kind::DateTime => {
+            if let Err(e) = date::parse_yymmddhhmm(value, ref_year) {
+                return Err(format!("AI ({}) {}: {}", def.code, def.title, e));
+            }
+        }
         Kind::Count | Kind::WeightKg(_) | Kind::WeightLb(_) | Kind::Digits => {
             if !check_digit::all_digits(value) {
                 return Err(format!("AI ({}) {}: '{}' must be digits", def.code, def.title, value));
@@ -160,37 +165,70 @@ pub fn parse_raw(input: &str, ref_year: u32) -> Result<Vec<Element>, String> {
     Ok(out)
 }
 
+/// Read a value from `chars[start..]` and resolve the escapes `\(`, `\)` and `\\`.
+/// When `stop_at_paren` is true, an unescaped '(' ends the value.
+/// Return the value and the index after it. Error positions count from 0 in `chars`.
+fn read_value(chars: &[char], start: usize, stop_at_paren: bool) -> Result<(String, usize), String> {
+    let mut value = String::new();
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '(' && stop_at_paren {
+            break;
+        }
+        if c == '\\' {
+            if i + 1 < chars.len() && (chars[i + 1] == '(' || chars[i + 1] == ')' || chars[i + 1] == '\\') {
+                value.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            return Err(format!(
+                "bad escape at position {}: a backslash must come before '(', ')' or '\\'",
+                i
+            ));
+        }
+        value.push(c);
+        i += 1;
+    }
+    Ok((value, i))
+}
+
+/// Resolve the escapes `\(`, `\)` and `\\` in one value, for example a `dl build` value.
+pub fn unescape_value(s: &str) -> Result<String, String> {
+    let chars: Vec<char> = s.chars().collect();
+    let (value, _) = read_value(&chars, 0, false)?;
+    Ok(value)
+}
+
 /// Parse the human-readable form "(AI)value(AI)value...".
 ///
-/// Limit: a value that contains "(" cannot be parsed in this form. Use raw data.
+/// In a value, `\(` and `\)` are literal parentheses and `\\` is a backslash.
 pub fn parse_hri(input: &str, ref_year: u32) -> Result<Vec<Element>, String> {
-    let mut rest = input.trim();
+    let chars: Vec<char> = input.trim().chars().collect();
     let mut out: Vec<Element> = Vec::new();
-    while !rest.is_empty() {
-        if !rest.starts_with('(') {
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '(' {
+            let rest: String = chars[i..].iter().collect();
             return Err(format!("expected '(' before an AI, found '{}'", rest));
         }
-        let close = match rest.find(')') {
-            Some(p) => p,
-            None => return Err(format!("missing ')' in '{}'", rest)),
-        };
-        let code = &rest[1..close];
-        let def = match ai::lookup(code) {
+        let mut close = i + 1;
+        while close < chars.len() && chars[close] != ')' {
+            close += 1;
+        }
+        if close >= chars.len() {
+            let rest: String = chars[i..].iter().collect();
+            return Err(format!("missing ')' in '{}'", rest));
+        }
+        let code: String = chars[i + 1..close].iter().collect();
+        let def = match ai::lookup(&code) {
             Some(d) => d,
             None => return Err(format!("unknown or unsupported AI ({})", code)),
         };
-        rest = &rest[close + 1..];
-        let end = match rest.find('(') {
-            Some(p) => p,
-            None => rest.len(),
-        };
-        let value = &rest[..end];
-        validate_value(def, value, ref_year)?;
-        out.push(Element {
-            def,
-            value: value.to_string(),
-        });
-        rest = &rest[end..];
+        let (value, end) = read_value(&chars, close + 1, true)?;
+        validate_value(def, &value, ref_year)?;
+        out.push(Element { def, value });
+        i = end;
     }
     if out.is_empty() {
         return Err("no GS1 data found".to_string());
@@ -281,6 +319,10 @@ pub fn describe(e: &Element, ref_year: u32) -> String {
             &e.value[13..14]
         ),
         Kind::Text => head,
+        Kind::DateTime => match date::parse_yymmddhhmm(&e.value, ref_year) {
+            Ok((d, hour, minute)) => format!("{} -> {} {:02}:{:02}", head, d, hour, minute),
+            Err(_) => head,
+        },
     }
 }
 
@@ -494,5 +536,180 @@ mod tests {
         .unwrap();
         assert_eq!(b.raw, "400PO-77\u{1d}410020000000001142090210\u{1d}2001");
         assert_eq!(b.hri, "(400)PO-77(410)0200000000011(420)90210(20)01");
+    }
+
+    // ---- Round 1: new AIs ----
+
+    #[test]
+    fn element_ai_30_good_and_bad() {
+        let v = parse("(30)00000024", Y).unwrap();
+        assert_eq!(describe(&v[0], Y), "(30) VAR. COUNT: 00000024 -> 24 units");
+        assert!(parse("(30)5", Y).is_ok());
+        let err = parse("(30)123456789", Y).unwrap_err();
+        assert!(err.contains("has 9 characters; it must have 1 to 8"), "{}", err);
+        let err = parse("(30)12A", Y).unwrap_err();
+        assert!(err.contains("must be digits"), "{}", err);
+        assert!(parse("(30)", Y).is_err());
+    }
+
+    #[test]
+    fn element_ai_3400_to_3405_good_and_bad() {
+        for code in ["3400", "3401", "3402", "3403", "3404", "3405"] {
+            assert!(parse(&format!("({})012345", code), Y).is_ok(), "{}", code);
+            let err = parse(&format!("({})12345", code), Y).unwrap_err();
+            assert!(err.contains("it must have exactly 6"), "{}", err);
+            let err = parse(&format!("({})12345A", code), Y).unwrap_err();
+            assert!(err.contains("must be digits"), "{}", err);
+        }
+        let v = parse("(3400)000100(3405)012345", Y).unwrap();
+        assert_eq!(describe(&v[0], Y), "(3400) GROSS WEIGHT (lb): 000100 -> 100 lb");
+        assert_eq!(describe(&v[1], Y), "(3405) GROSS WEIGHT (lb): 012345 -> 0.12345 lb");
+    }
+
+    #[test]
+    fn element_ai_3402_decimals() {
+        let v = parse("(3402)012345", Y).unwrap();
+        assert_eq!(describe(&v[0], Y), "(3402) GROSS WEIGHT (lb): 012345 -> 123.45 lb");
+        // 34nn is predefined length: no FNC1 is needed after it in raw data.
+        let v = parse_raw("0112000000000012340201234510LOT-1", Y).unwrap();
+        assert_eq!(codes(&v), vec!["01", "3402", "10"]);
+        assert_eq!(v[1].value, "012345");
+    }
+
+    #[test]
+    fn element_ai_91_to_98_length() {
+        for code in ["91", "92", "93", "94", "95", "96", "97", "98"] {
+            let ok = format!("({}){}", code, "A".repeat(90));
+            assert!(parse(&ok, Y).is_ok(), "{}", code);
+            let long = format!("({}){}", code, "A".repeat(91));
+            let err = parse(&long, Y).unwrap_err();
+            assert!(err.contains("has 91 characters; it must have 1 to 90"), "{}", err);
+            let err = parse(&format!("({})A B", code), Y).unwrap_err();
+            assert!(err.contains("not in GS1 character set 82"), "{}", err);
+        }
+        assert_eq!(describe(&parse("(91)DEMO-INT-1", Y).unwrap()[0], Y), "(91) INTERNAL: DEMO-INT-1");
+        // AI 99 stays unsupported.
+        assert!(parse("(99)ABC", Y).is_err());
+    }
+
+    #[test]
+    fn element_ai_7003_good_and_bad() {
+        let v = parse("(7003)2611301430", Y).unwrap();
+        assert_eq!(describe(&v[0], Y), "(7003) EXPIRY TIME: 2611301430 -> 2026-11-30 14:30");
+        assert!(parse("(7003)2612312359", Y).is_ok());
+        assert!(parse("(7003)2601010000", Y).is_ok());
+        let err = parse("(7003)261130143", Y).unwrap_err();
+        assert!(err.contains("it must have exactly 10"), "{}", err);
+        assert!(parse("(7003)26113014300", Y).is_err());
+        let err = parse("(7003)26113014AB", Y).unwrap_err();
+        assert!(err.contains("must be 10 digits (YYMMDDhhmm)"), "{}", err);
+        let err = parse("(7003)2613011430", Y).unwrap_err();
+        assert!(err.contains("month 13"), "{}", err);
+        let err = parse("(7003)2611001430", Y).unwrap_err();
+        assert!(err.contains("day 00"), "{}", err);
+        assert!(parse("(7003)2502291200", Y).is_err());
+    }
+
+    #[test]
+    fn element_ai_7003_hour_24_fails() {
+        let err = parse("(7003)2611302400", Y).unwrap_err();
+        assert_eq!(err, "AI (7003) EXPIRY TIME: time '2400' has hour 24; use 00-23");
+        assert!(parse("(7003)2611302300", Y).is_ok());
+    }
+
+    #[test]
+    fn element_ai_7003_minute_60_fails() {
+        let err = parse("(7003)2611301460", Y).unwrap_err();
+        assert_eq!(err, "AI (7003) EXPIRY TIME: time '1460' has minute 60; use 00-59");
+        assert!(parse("(7003)2611301459", Y).is_ok());
+    }
+
+    #[test]
+    fn element_fnc1_after_7003() {
+        let b = build(&pairs(&[("01", "12000000000012"), ("7003", "2611301430"), ("10", "LOT-1")]), Y).unwrap();
+        assert_eq!(b.raw, "011200000000001270032611301430\u{1d}10LOT-1");
+        // Last AI: no FNC1.
+        let b = build(&pairs(&[("01", "12000000000012"), ("7003", "2611301430")]), Y).unwrap();
+        assert_eq!(b.raw, "011200000000001270032611301430");
+        // Without the FNC1 the value of 7003 runs on and is too long.
+        let err = parse_raw("01120000000000127003261130143010LOT-1", Y).unwrap_err();
+        assert!(err.contains("EXPIRY TIME"), "{}", err);
+    }
+
+    #[test]
+    fn element_round1_build_round_trip() {
+        let input = pairs(&[
+            ("30", "24"),
+            ("3400", "000100"),
+            ("3401", "000101"),
+            ("3402", "000102"),
+            ("3403", "000103"),
+            ("3404", "000104"),
+            ("3405", "012345"),
+            ("91", "DEMO-INT-91"),
+            ("98", "Z"),
+            ("7003", "2611301430"),
+            ("01", "12000000000012"),
+        ]);
+        let b = build(&input, Y).unwrap();
+        assert_eq!(
+            b.raw,
+            "3024\u{1d}340000010034010001013402000102340300010334040001043405012345\
+             91DEMO-INT-91\u{1d}98Z\u{1d}70032611301430\u{1d}0112000000000012"
+        );
+        let v = parse_raw(&b.raw, Y).unwrap();
+        let back: Vec<(String, String)> = v
+            .iter()
+            .map(|e| (e.def.code.to_string(), e.value.clone()))
+            .collect();
+        assert_eq!(back, input);
+        assert_eq!(parse_hri(&b.hri, Y).unwrap(), v);
+    }
+
+    // ---- Round 1: escapes in the human-readable form ----
+
+    #[test]
+    fn element_hri_escaped_paren_in_lot() {
+        let v = parse("(01)12000000000012(10)LOT\\(1\\)(21)SN-1", Y).unwrap();
+        assert_eq!(codes(&v), vec!["01", "10", "21"]);
+        assert_eq!(v[1].value, "LOT(1)");
+        assert_eq!(v[2].value, "SN-1");
+        // Output stays unescaped.
+        assert_eq!(describe(&v[1], Y), "(10) BATCH/LOT: LOT(1)");
+    }
+
+    #[test]
+    fn element_hri_escaped_backslash() {
+        assert_eq!(unescape_value("A\\\\B").unwrap(), "A\\B");
+        assert_eq!(unescape_value("X\\(\\)\\\\").unwrap(), "X()\\");
+        // The escape is read, but a backslash is not in character set 82.
+        let err = parse("(10)A\\\\B", Y).unwrap_err();
+        assert!(err.contains("not in GS1 character set 82"), "{}", err);
+        assert!(!err.contains("bad escape"), "{}", err);
+    }
+
+    #[test]
+    fn element_hri_bad_escape_errors() {
+        let msg = "bad escape at position 6: a backslash must come before '(', ')' or '\\'";
+        assert_eq!(parse_hri("(10)AB\\x", Y).unwrap_err(), msg);
+        assert_eq!(parse_hri("(10)AB\\", Y).unwrap_err(), msg);
+        assert_eq!(
+            unescape_value("A\\n").unwrap_err(),
+            "bad escape at position 1: a backslash must come before '(', ')' or '\\'"
+        );
+    }
+
+    #[test]
+    fn element_hri_unescaped_behavior_unchanged() {
+        let v = parse_hri("(10)A)B(21)S", Y).unwrap();
+        assert_eq!(v[0].value, "A)B");
+        assert_eq!(parse_hri("10ABC", Y).unwrap_err(), "expected '(' before an AI, found '10ABC'");
+        assert_eq!(parse_hri("(10ABC", Y).unwrap_err(), "missing ')' in '(10ABC'");
+        assert_eq!(parse_hri("(42)X", Y).unwrap_err(), "unknown or unsupported AI (42)");
+        assert_eq!(
+            parse_hri("(01)12000000000012 (10)A", Y).unwrap_err(),
+            "AI (01) GTIN: value '12000000000012 ' has 15 characters; it must have exactly 14"
+        );
+        assert_eq!(unescape_value("LOT-1").unwrap(), "LOT-1");
     }
 }
