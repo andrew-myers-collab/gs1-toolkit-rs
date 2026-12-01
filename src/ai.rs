@@ -25,6 +25,8 @@ pub enum Kind {
     Gln,
     /// Digits only, shown without a unit.
     Digits,
+    /// YYMMDDhhmm; the day must be given, hour 00-23, minute 00-59.
+    DateTime,
 }
 
 /// One application identifier definition.
@@ -79,6 +81,24 @@ pub static AIS: &[AiDef] = &[
     AiDef { code: "3303", title: "GROSS WEIGHT (kg)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightKg(3) },
     AiDef { code: "3304", title: "GROSS WEIGHT (kg)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightKg(4) },
     AiDef { code: "3305", title: "GROSS WEIGHT (kg)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightKg(5) },
+    // Round 1 additions, checked against GS1 General Specifications Release 26.0.
+    AiDef { code: "30", title: "VAR. COUNT", min_len: 1, max_len: 8, predefined: false, kind: Kind::Count },
+    AiDef { code: "3400", title: "GROSS WEIGHT (lb)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightLb(0) },
+    AiDef { code: "3401", title: "GROSS WEIGHT (lb)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightLb(1) },
+    AiDef { code: "3402", title: "GROSS WEIGHT (lb)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightLb(2) },
+    AiDef { code: "3403", title: "GROSS WEIGHT (lb)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightLb(3) },
+    AiDef { code: "3404", title: "GROSS WEIGHT (lb)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightLb(4) },
+    AiDef { code: "3405", title: "GROSS WEIGHT (lb)", min_len: 6, max_len: 6, predefined: true, kind: Kind::WeightLb(5) },
+    AiDef { code: "7003", title: "EXPIRY TIME", min_len: 10, max_len: 10, predefined: false, kind: Kind::DateTime },
+    // AI 99 is not in the table: the old tests use it as the example of an unknown AI.
+    AiDef { code: "91", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "92", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "93", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "94", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "95", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "96", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "97", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    AiDef { code: "98", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
 ];
 
 /// Find an AI by its exact code, for example "01" or "3102".
@@ -173,5 +193,31 @@ mod tests {
         assert!(!is_cset82('#'));
         assert!(!is_cset82('\u{1d}'));
         assert!(!is_cset82('\u{e9}'));
+    }
+
+    #[test]
+    fn ai_lookup_finds_round1_codes() {
+        let d = lookup("30").unwrap();
+        assert_eq!((d.title, d.min_len, d.max_len, d.predefined, d.kind), ("VAR. COUNT", 1, 8, false, Kind::Count));
+        for n in 0..6u32 {
+            let d = lookup(&format!("340{}", n)).unwrap();
+            assert_eq!((d.title, d.max_len, d.predefined, d.kind), ("GROSS WEIGHT (lb)", 6, true, Kind::WeightLb(n)));
+        }
+        assert!(lookup("3406").is_none());
+        for code in ["91", "92", "93", "94", "95", "96", "97", "98"] {
+            let d = lookup(code).unwrap();
+            assert_eq!((d.title, d.max_len, d.predefined, d.kind), ("INTERNAL", 90, false, Kind::Text), "{}", code);
+        }
+        let d = lookup("7003").unwrap();
+        assert_eq!((d.min_len, d.max_len, d.predefined, d.kind), (10, 10, false, Kind::DateTime));
+        // Prefix lookup: 31, 32 and 33 match as before, and 34 now matches too.
+        assert_eq!(match_prefix("3102001250").unwrap().code, "3102");
+        assert_eq!(match_prefix("3205000500").unwrap().code, "3205");
+        assert_eq!(match_prefix("3301012345").unwrap().code, "3301");
+        assert_eq!(match_prefix("3403012345").unwrap().code, "3403");
+        assert_eq!(match_prefix("3012").unwrap().code, "30");
+        assert_eq!(match_prefix("70032611301430").unwrap().code, "7003");
+        assert!(match_prefix("3406000000").is_none());
+        assert!(match_prefix("7004").is_none());
     }
 }

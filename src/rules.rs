@@ -27,6 +27,11 @@ static REQUIRES: &[Requires] = &[
     Requires { when: "31", any_of: &["01", "02"] },
     Requires { when: "32", any_of: &["01", "02"] },
     Requires { when: "33", any_of: &["00", "01", "02"] },
+    // Round 1, from the Release 26.0 mandatory associations. AI 7003 also allows
+    // AI 03, which this toolkit does not support.
+    Requires { when: "30", any_of: &["01", "02"] },
+    Requires { when: "34", any_of: &["00", "01"] },
+    Requires { when: "7003", any_of: &["01", "02"] },
 ];
 
 /// Pairs of AIs that must not be used together.
@@ -141,5 +146,49 @@ mod tests {
         let p = rules_for("(01)12000000000012(10)A(10)B(10)C");
         assert_eq!(p, vec!["AI (10) BATCH/LOT appears twice with different values".to_string()]);
         assert!(rules_for("(01)12000000000012(10)A(10)A").is_empty());
+    }
+
+    // ---- Round 1 ----
+
+    #[test]
+    fn rules_ai_30_requires_01_or_02() {
+        let p = rules_for("(30)12");
+        assert_eq!(p, vec!["AI (30) VAR. COUNT requires AI (01) or (02)".to_string()]);
+        assert!(rules_for("(01)12000000000012(30)12").is_empty());
+        assert!(rules_for("(02)12000000000012(37)1(30)12").is_empty());
+    }
+
+    #[test]
+    fn rules_ai_34nn_requires_00_or_01() {
+        let p = rules_for("(3400)000100");
+        assert_eq!(p, vec!["AI (3400) GROSS WEIGHT (lb) requires AI (00) or (01)".to_string()]);
+        let p = rules_for("(02)12000000000012(37)24(3405)012345");
+        assert_eq!(p, vec!["AI (3405) GROSS WEIGHT (lb) requires AI (00) or (01)".to_string()]);
+        assert!(rules_for("(00)002000000000000011(3401)012345").is_empty());
+        assert!(rules_for("(01)12000000000012(3402)012345").is_empty());
+    }
+
+    #[test]
+    fn rules_ai_7003_requires_01_or_02() {
+        let p = rules_for("(7003)2611301430");
+        assert_eq!(p, vec!["AI (7003) EXPIRY TIME requires AI (01) or (02)".to_string()]);
+        assert!(rules_for("(01)12000000000012(7003)2611301430").is_empty());
+        assert!(rules_for("(02)12000000000012(37)6(7003)2611301430").is_empty());
+    }
+
+    #[test]
+    fn rules_round1_valid_combinations_pass() {
+        assert!(rules_for(
+            "(01)12000000000012(30)24(3402)012345(7003)2611301430(91)DEMO-INT-1(98)X"
+        )
+        .is_empty());
+        // Internal AIs 91-98 have no association rule.
+        assert!(rules_for("(91)DEMO-INT-1").is_empty());
+        assert!(rules_for("(98)X(95)Y").is_empty());
+        // Old rules give the same result as before.
+        assert_eq!(
+            rules_for("(3300)000100"),
+            vec!["AI (3300) GROSS WEIGHT (kg) requires AI (00) or (01) or (02)".to_string()]
+        );
     }
 }

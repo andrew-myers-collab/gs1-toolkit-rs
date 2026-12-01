@@ -89,6 +89,27 @@ pub fn parse_yymmdd(s: &str, ref_year: u32) -> Result<Gs1Date, String> {
     Ok(Gs1Date { year, month, day })
 }
 
+/// Parse a ten-digit YYMMDDhhmm value. Return the date, the hour and the minute.
+/// The day must be given (day "00" is not allowed), hour 00-23, minute 00-59.
+pub fn parse_yymmddhhmm(s: &str, ref_year: u32) -> Result<(Gs1Date, u32, u32), String> {
+    if s.len() != 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("date and time '{}' must be 10 digits (YYMMDDhhmm)", s));
+    }
+    let d = parse_yymmdd(&s[0..6], ref_year)?;
+    if d.day == 0 {
+        return Err(format!("date '{}' has day 00; this AI needs the day", &s[0..6]));
+    }
+    let hour: u32 = s[6..8].parse().map_err(|_| "bad hour".to_string())?;
+    let minute: u32 = s[8..10].parse().map_err(|_| "bad minute".to_string())?;
+    if hour > 23 {
+        return Err(format!("time '{}' has hour {:02}; use 00-23", &s[6..10], hour));
+    }
+    if minute > 59 {
+        return Err(format!("time '{}' has minute {:02}; use 00-59", &s[6..10], minute));
+    }
+    Ok((d, hour, minute))
+}
+
 /// Gregorian year for a count of days since 1970-01-01.
 pub fn year_from_days(days: i64) -> i64 {
     // Algorithm "civil_from_days" by Howard Hinnant (public domain).

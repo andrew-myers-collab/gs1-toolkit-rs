@@ -9,6 +9,10 @@ through systems and fail later at a scanner or a trading partner. This project i
 library and CLI that checks, builds and explains this data by the rules of the public GS1 General
 Specifications. It uses the Rust standard library only, with zero crates.
 
+Reference edition: GS1 General Specifications, Release 26.0 (published January 2026). The AIs
+and rules added in upgrade round 1 were checked against this edition. The tool checks the listed
+rules only. It does not make a label or a system compliant.
+
 ## Quick start
 
 ```sh
@@ -19,7 +23,7 @@ cargo run --quiet -- check 2000000000015  # validate a GTIN or SSCC
 cargo run --quiet -- parse "(01)12000000000012(17)271130(10)LOT-1"
 cargo run --quiet -- validate samples/batch.txt     # batch check with a summary
 cargo run --quiet -- barcode --out label.svg 01=12000000000012 10=LOT-1
-cargo test                                # 67 unit + 28 CLI integration tests
+cargo test                                # 90 unit + 30 CLI integration tests
 ```
 
 ## Commands
@@ -35,12 +39,28 @@ cargo test                                # 67 unit + 28 CLI integration tests
 | `gs1 dl parse [--ref-year YYYY] [--json] <uri>...` | Parse GS1 Digital Link URIs |
 | `gs1 dl build [--ref-year YYYY] [--base URI] AI=value...` | Build a GS1 Digital Link URI |
 | `gs1 barcode [--ref-year YYYY] [--out FILE] AI=value...` | Draw a GS1-128 barcode as SVG |
+| `gs1 decode-symbols [--ref-year YYYY] "<values>"` | Decode Code 128 symbol values, then parse the data |
 | `gs1 demo` | Run all of the above on the built-in sample data |
 
 Input forms for `parse`: the human-readable form `(01)...(10)...`, or raw scanner data. In raw
 data, write FNC1 as `<GS>` or send the real 0x1D byte. A leading symbology identifier
 (`]C1`, `]e0`, `]d2`, `]Q3`, `]J1`) is removed. Exit codes: 0 = valid, 1 = invalid data,
 2 = usage error or a file that cannot be read or written.
+
+## Parentheses in values
+
+In the human-readable form, `\(` and `\)` are a literal `(` and `)` in a value, and `\\` is a
+backslash. This applies to `parse`, `validate` and the values of `dl build`. A backslash before
+any other character is an error that gives its position (counted from 0). Output stays unescaped:
+
+```text
+$ gs1 parse --ref-year 2026 "(01)12000000000012(10)LOT\(1\)"
+Input: (01)12000000000012(10)LOT\(1\)
+  (01) GTIN: 12000000000012 -> indicator 1, check digit 2 OK
+  (10) BATCH/LOT: LOT(1)
+```
+
+An escaped backslash is read, but no supported AI accepts it: `\` is not in character set 82.
 
 ## Association rules
 
@@ -50,6 +70,9 @@ Some AIs are only valid together with other AIs. `parse --rules` and `validate` 
 - AI 02 requires AI 37, and AI 37 requires AI 02.
 - AIs 10, 11, 13, 15, 17, 20, 240, 241 and the trade measures 31nn/32nn require AI 01 or 02.
 - AI 21 requires AI 01. The logistic measure 33nn requires AI 00, 01 or 02.
+- AI 30 (variable count) and AI 7003 (expiry time) require AI 01 or 02. The gross weight in
+  pounds 34nn requires AI 00 or 01, as in the Release 26.0 table. The table also lets AI 7003
+  go with AI 03, which this toolkit does not support.
 - AI 01 and AI 02 must not be used together.
 - The same AI must not appear twice with different values.
 
@@ -73,6 +96,22 @@ character, and writes an SVG image with the human-readable line under the bars. 
 uses code set C for digit pairs and code set B for other characters. FNC1 also replaces each
 GS separator. The image uses a 2-unit module, a 10-module quiet zone on each side, and 80-unit
 bars. Without `--out`, the SVG goes to standard output.
+
+## Decode Code 128 symbol values
+
+`gs1 decode-symbols` takes the symbol values that `barcode` encodes (one quoted list or separate
+arguments). It checks the start code (103, 104 or 105), the check symbol
+`(start + sum(i * value_i)) mod 103` and the stop symbol 106. It needs FNC1 right after the start
+code, decodes code sets B and C, and reads each later FNC1 as `<GS>`. Then it prints the HRI and
+the parse result. A bad symbol list gives exit code 1; a missing list or a value that is not a
+number from 0 to 255 gives exit code 2. The library function is `code128::decode`.
+
+```text
+$ gs1 decode-symbols --ref-year 2026 "105 102 10 100 33 34 5 106"
+HRI:  (10)AB
+Input: 10AB
+  (10) BATCH/LOT: AB
+```
 
 ## JSON output
 
@@ -239,16 +278,22 @@ and uploads all of it as the `samples` artifact.
 | 3100-3105 | NET WEIGHT (kg) | N6, last AI digit = decimal places |
 | 3200-3205 | NET WEIGHT (lb) | N6, last AI digit = decimal places |
 | 3300-3305 | GROSS WEIGHT (kg) | N6, last AI digit = decimal places |
+| 30 | VAR. COUNT | N..8, FNC1 |
+| 3400-3405 | GROSS WEIGHT (lb) | N6, last AI digit = decimal places |
+| 7003 | EXPIRY TIME | N10 YYMMDDhhmm (day 01-31, hour 00-23, minute 00-59), FNC1 |
+| 91-98 | INTERNAL | X..90, FNC1 |
 
 ## Limits
 
 - The code is compiled and tested only in GitHub Actions (`.github/workflows/ci.yml`, Linux and
   Windows, stable Rust). The last run passed 67 unit tests and 28 CLI tests on both. The
   check-digit, date and Code 128 test vectors were cross-checked with an independent script.
-- Only the AIs in the table above. Other AIs are rejected as "unknown or unsupported".
-- In the human-readable form, a value that contains `(` cannot be parsed. Use the raw form.
-- No barcode decoding. The SVG encoder does not pick the shortest symbol (no code set A, no
-  shift character); the output is valid Code 128 but can be a few symbols longer than needed.
+- Only the AIs in the table above. Other AIs are rejected as "unknown or unsupported". AI 99
+  (internal) is not supported, so that old behavior and tests stay the same.
+- `decode-symbols` reads symbol values, not images. It does not decode code set A or the
+  function characters FNC2, FNC3, FNC4 and SHIFT.
+- The SVG encoder does not pick the shortest symbol (no code set A, no shift character); the
+  output is valid Code 128 but can be a few symbols longer than needed.
 - The association rules are a subset of the GS1 rules. Rules that name unsupported AIs
   (for example 8006 or 8026) are not checked.
 - Digital Link: uncompressed URIs only; primary keys 01, 00 and 414 only; qualifier 22 and

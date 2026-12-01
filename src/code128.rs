@@ -90,6 +90,78 @@ pub fn encode(raw: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub const START_A: u8 = 103;
+
+/// Decode GS1-128 symbol values (as `encode` returns them) back into raw data.
+///
+/// The first value is a start code (103, 104 or 105), then FNC1, the data, the
+/// check symbol and the stop symbol (106). Code sets B and C are decoded; code
+/// set A and the other function characters are not. A later FNC1 becomes the
+/// GS character (0x1D).
+pub fn decode(values: &[u8]) -> Result<String, String> {
+    for (k, v) in values.iter().enumerate() {
+        if *v > STOP {
+            return Err(format!("symbol value {} at position {} is above 106", v, k + 1));
+        }
+    }
+    if values.is_empty() {
+        return Err("no symbol values to decode".to_string());
+    }
+    let start = values[0];
+    if start != START_A && start != START_B && start != START_C {
+        return Err(format!(
+            "the first value must be a start code (103, 104 or 105), found {}",
+            start
+        ));
+    }
+    let n = values.len();
+    if n < 2 || values[n - 1] != STOP {
+        return Err("the last value must be the stop symbol 106".to_string());
+    }
+    if n < 4 {
+        return Err("no data between the start code and the check symbol".to_string());
+    }
+    let mut sum: u32 = start as u32;
+    for (k, v) in values[..n - 2].iter().enumerate().skip(1) {
+        sum += (*v as u32) * (k as u32);
+    }
+    let expected = (sum % 103) as u8;
+    if values[n - 2] != expected {
+        return Err(format!("check symbol is {}; expected {}", values[n - 2], expected));
+    }
+    if start == START_A {
+        return Err("code set A is not supported".to_string());
+    }
+    if values[1] != FNC1 {
+        return Err("not a GS1-128 symbol: FNC1 (102) must follow the start code".to_string());
+    }
+    let mut set_c = start == START_C;
+    let mut out = String::new();
+    // Data symbols start at index 2 (index 0 is the start code). Error positions count from 1.
+    for (k, v) in values[..n - 2].iter().enumerate().skip(2) {
+        let v = *v;
+        if v == FNC1 {
+            out.push('\u{1d}');
+        } else if set_c && v < 100 {
+            out.push_str(&format!("{:02}", v));
+        } else if set_c && v == CODE_B {
+            set_c = false;
+        } else if !set_c && v < 95 {
+            out.push((v + 32) as char);
+        } else if !set_c && v == CODE_C {
+            set_c = true;
+        } else {
+            return Err(format!(
+                "symbol value {} at position {} is not supported in code set {}",
+                v,
+                k + 1,
+                if set_c { "C" } else { "B" }
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// The bar and space widths of all symbols, joined.
 pub fn widths(values: &[u8]) -> String {
     let mut s = String::new();
@@ -254,5 +326,63 @@ mod tests {
         assert!(s.contains(">(10)AB&lt;&amp;&gt;</text>"), "{}", s);
         // The first bar starts after the quiet zone; start C (211232) is 2 modules wide.
         assert!(s.contains("<rect x=\"20\" y=\"0\" width=\"4\" height=\"80\""), "{}", s);
+    }
+
+    // ---- Round 1: decode ----
+
+    /// The symbol values that `gs1 demo` prints.
+    const DEMO_SYMBOLS: [u8; 44] = [
+        105, 102, 1, 12, 0, 0, 0, 0, 0, 12, 10, 100, 36, 37, 45, 47, 13, 44, 47, 52, 13, 99, 10, 1,
+        102, 17, 27, 11, 30, 21, 100, 36, 37, 45, 47, 13, 51, 46, 13, 99, 0, 42, 90, 106,
+    ];
+
+    #[test]
+    fn code128_decode_demo_symbols() {
+        assert_eq!(
+            decode(&DEMO_SYMBOLS).unwrap(),
+            "011200000000001210DEMO-LOT-1001\u{1d}1727113021DEMO-SN-0042"
+        );
+    }
+
+    #[test]
+    fn code128_decode_wrong_checksum() {
+        let mut v = DEMO_SYMBOLS.to_vec();
+        v[42] = 91;
+        assert_eq!(decode(&v).unwrap_err(), "check symbol is 91; expected 90");
+        // A changed data value also breaks the checksum.
+        let mut v = DEMO_SYMBOLS.to_vec();
+        v[2] = 2;
+        assert!(decode(&v).unwrap_err().contains("expected"));
+    }
+
+    #[test]
+    fn code128_decode_missing_stop() {
+        let v = &DEMO_SYMBOLS[..43];
+        assert_eq!(decode(v).unwrap_err(), "the last value must be the stop symbol 106");
+        assert!(decode(&[105]).is_err());
+        assert!(decode(&[]).is_err());
+        // Start code and stop, but no data and no check symbol.
+        assert!(decode(&[105, 1, 106]).is_err());
+    }
+
+    #[test]
+    fn code128_decode_value_above_106() {
+        let mut v = DEMO_SYMBOLS.to_vec();
+        v[5] = 107;
+        assert_eq!(decode(&v).unwrap_err(), "symbol value 107 at position 6 is above 106");
+        // Other bad input: no start code, code set A, no FNC1 after the start code.
+        assert!(decode(&[102, 1, 106]).unwrap_err().contains("start code"));
+        // 103 + 102*1 + 16*2 = 237; 237 mod 103 = 31.
+        assert_eq!(decode(&[103, 102, 16, 31, 106]).unwrap_err(), "code set A is not supported");
+        // 104 + 33*1 = 137; 137 mod 103 = 34.
+        assert!(decode(&[104, 33, 34, 106]).unwrap_err().contains("FNC1"));
+    }
+
+    #[test]
+    fn code128_encode_decode_round_trip() {
+        for raw in ["0112000000000012", "10A\u{1d}3724", "10A12345", "10AB", "00002000000000000011"] {
+            let v = encode(raw).unwrap();
+            assert_eq!(decode(&v).unwrap(), raw, "{:?}", v);
+        }
     }
 }
