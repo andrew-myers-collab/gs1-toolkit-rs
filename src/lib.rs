@@ -7,7 +7,7 @@
 //! - `element`: parse and build GS1-128 element strings, plus human-readable output.
 //! - `rules`: AI association rules (for example, AI 02 requires AI 37).
 //! - `dl`: GS1 Digital Link URIs, parse and build.
-//! - `code128`: GS1-128 barcode symbol values and SVG output.
+//! - `code128`: GS1-128 barcode symbol values, SVG output, and decode of symbol values.
 //! - `report`, `json`: check results for one input or a file, as text or JSON.
 //!
 //! Rules follow the public GS1 General Specifications. Standard library only.

@@ -22,6 +22,8 @@ USAGE:
                                        Build a GS1 Digital Link URI
   gs1 barcode [--ref-year <yyyy>] [--out <file.svg>] <AI=value>...
                                        Draw a GS1-128 barcode as SVG
+  gs1 decode-symbols [--ref-year <yyyy>] \"<values>\"
+                                       Decode Code 128 symbol values (as 'barcode' gives them)
   gs1 demo                             Run the demo on the built-in sample data
   gs1 help                             Show this text
 
@@ -33,6 +35,7 @@ OPTIONS:
 DATA FORMS:
   (01)12000000000012(10)LOT-1          human-readable form with AIs in brackets
   ]C10112000000000012<GS>10LOT-1       raw form; write FNC1 as <GS> or the 0x1D byte
+  (10)LOT\\(1\\)                         in a bracket-form value, \\( \\) and \\\\ are literal ( ) and \\
 
 EXIT CODES: 0 = all valid, 1 = invalid data found, 2 = usage or file error
 ";
@@ -161,6 +164,7 @@ fn run(mut args: Vec<String>) -> Result<u8, String> {
         "validate" => cmd_validate(args),
         "dl" => cmd_dl(args),
         "barcode" => cmd_barcode(args),
+        "decode-symbols" => cmd_decode_symbols(args),
         "demo" => cmd_demo(),
         other => Err(format!("unknown command '{}'", other)),
     }
@@ -313,7 +317,17 @@ fn cmd_dl(mut args: Vec<String>) -> Result<u8, String> {
                 None => dl::DEFAULT_BASE.to_string(),
             };
             no_unknown_opts(&args)?;
-            let pairs = parse_pairs(&args)?;
+            let mut pairs = parse_pairs(&args)?;
+            // Values accept the same escapes as the bracket form: \( \) \\.
+            for pair in pairs.iter_mut() {
+                match element::unescape_value(&pair.1) {
+                    Ok(v) => pair.1 = v,
+                    Err(e) => {
+                        println!("INVALID  {}", e);
+                        return Ok(1);
+                    }
+                }
+            }
             match dl::build(&pairs, &base, ref_year) {
                 Ok(uri) => {
                     println!("{}", uri);
@@ -357,6 +371,37 @@ fn cmd_barcode(mut args: Vec<String>) -> Result<u8, String> {
         None => print!("{}", image),
     }
     Ok(0)
+}
+
+fn cmd_decode_symbols(mut args: Vec<String>) -> Result<u8, String> {
+    let ref_year = ref_year_opt(&mut args)?;
+    no_unknown_opts(&args)?;
+    // Accept one quoted list or separate arguments.
+    let mut values: Vec<u8> = Vec::new();
+    for arg in &args {
+        for token in arg.split_whitespace() {
+            match token.parse::<u8>() {
+                Ok(v) => values.push(v),
+                Err(_) => return Err(format!("'{}' is not a symbol value (0 to 106)", token)),
+            }
+        }
+    }
+    if values.is_empty() {
+        return Err("decode-symbols needs symbol values, for example \"105 102 10 100 33 34 5 106\"".to_string());
+    }
+    let raw = match code128::decode(&values) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("INVALID  {}", e);
+            return Ok(1);
+        }
+    };
+    let result = report::check_input(1, &raw, ref_year, false);
+    if result.is_valid() {
+        println!("HRI:  {}", hri_of(&result.elements));
+    }
+    print_result(&result, ref_year);
+    Ok(exit_code(&[result]))
 }
 
 /// Human-readable form of a list of elements.
