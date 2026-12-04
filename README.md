@@ -10,8 +10,9 @@ library and CLI that checks, builds and explains this data by the rules of the p
 Specifications. It uses the Rust standard library only, with zero crates.
 
 Reference edition: GS1 General Specifications, Release 26.0 (published January 2026). The AIs
-and rules added in upgrade round 1 were checked against this edition. The tool checks the listed
-rules only. It does not make a label or a system compliant.
+and rules added in upgrade rounds 1 and 2 were checked against this edition. The Digital Link
+path order follows the GS1 Digital Link URI Syntax standard. The tool checks the listed rules
+only. It does not make a label or a system compliant.
 
 ## Quick start
 
@@ -23,7 +24,8 @@ cargo run --quiet -- check 2000000000015  # validate a GTIN or SSCC
 cargo run --quiet -- parse "(01)12000000000012(17)271130(10)LOT-1"
 cargo run --quiet -- validate samples/batch.txt     # batch check with a summary
 cargo run --quiet -- barcode --out label.svg 01=12000000000012 10=LOT-1
-cargo test                                # 90 unit + 30 CLI integration tests
+cargo run --quiet -- convert --to dl "(01)12000000000012(10)LOT-1"
+cargo test                                # 106 unit + 39 CLI integration tests
 ```
 
 ## Commands
@@ -35,11 +37,12 @@ cargo test                                # 90 unit + 30 CLI integration tests
 | `gs1 sscc --prefix P --serial N [--ext D] [--count C]` | Build SSCC-18 codes |
 | `gs1 parse [--ref-year YYYY] [--rules] [--json] <data>...` | Parse element strings and print one line per AI |
 | `gs1 build [--ref-year YYYY] AI=value...` | Build an element string, with FNC1 only where needed |
-| `gs1 validate [--ref-year YYYY] [--no-rules] [--json] <file>` | Check each line of a file, then print a summary |
+| `gs1 validate [--ref-year YYYY] [--no-rules] [--json \| --csv] <file>` | Check each line of a file, then print a summary (or JSON, or CSV) |
 | `gs1 dl parse [--ref-year YYYY] [--json] <uri>...` | Parse GS1 Digital Link URIs |
 | `gs1 dl build [--ref-year YYYY] [--base URI] AI=value...` | Build a GS1 Digital Link URI |
 | `gs1 barcode [--ref-year YYYY] [--out FILE] AI=value...` | Draw a GS1-128 barcode as SVG |
 | `gs1 decode-symbols [--ref-year YYYY] "<values>"` | Decode Code 128 symbol values, then parse the data |
+| `gs1 convert --to hri\|raw\|dl [--base URI] [--ref-year YYYY] <data>...` | Convert between the HRI form, raw data and a Digital Link URI |
 | `gs1 demo` | Run all of the above on the built-in sample data |
 
 Input forms for `parse`: the human-readable form `(01)...(10)...`, or raw scanner data. In raw
@@ -82,8 +85,20 @@ print as `RULE:` lines and give exit code 1.
 ## GS1 Digital Link
 
 `gs1 dl build` puts the primary key in the URI path (01, else 00, else 414). After 01, the key
-qualifiers 10 and 21 also go in the path, in that order. All other AIs go in the query string.
-Values are percent-encoded. The default base is `https://id.example.com`; use `--base` for your own.
+qualifiers 22 (CPV), 10 and 21 also go in the path, in that order. After 414, the key qualifier
+254 (GLN extension component) goes in the path. The input order of the pairs does not matter.
+All other AIs go in the query string. Values are percent-encoded. The default base is
+`https://id.example.com`; use `--base` for your own.
+
+```text
+$ gs1 dl build 21=SN-1 10=LOT-1 22=DEMO-CPV-1 01=12000000000012
+https://id.example.com/01/12000000000012/22/DEMO-CPV-1/10/LOT-1/21/SN-1
+$ gs1 dl build 414=0200000000011 254=DEMO-EXT-1
+https://id.example.com/414/0200000000011/254/DEMO-EXT-1
+```
+
+`gs1 dl parse` rejects path qualifiers in the wrong order (for example 10 before 22). In the
+query string, any order is accepted.
 
 `gs1 dl parse` accepts a path prefix in front of the primary key, pads a GTIN-8/12/13 after 01
 to 14 digits, ignores non-AI query keys such as `linkType`, and checks each value with the same
@@ -134,6 +149,47 @@ The real output is on one line; it is wrapped here to fit. The unit test
 are skipped. Each data line gets a status line with its file line number, then any `ERROR:`
 or `RULE:` lines. A summary line comes last. Exit code 0 means every line is valid, 1 means at
 least one line is invalid, and 2 means the file cannot be read or has no data lines.
+
+### CSV output
+
+Note: the CSV, `convert` and Digital Link examples in this README were written from the code and
+the CLI tests. They are not copied from a CI run.
+
+`gs1 validate --csv <file>` prints one CSV row per data line, with the header
+`line,status,ai_count,errors`. `status` is `OK` or `INVALID`, `ai_count` is the number of parsed
+AIs (0 when the line does not parse), and `errors` joins the parse error and the rule problems
+with `; `. A field that holds a comma or a quote is put in quotes, and a quote in it is doubled.
+`--csv` and `--json` together give exit code 2. Exit codes are the same as for text output.
+
+```text
+$ gs1 validate --csv --ref-year 2026 samples/batch.txt
+line,status,ai_count,errors
+6,OK,7,
+9,OK,5,
+12,OK,4,
+15,INVALID,2,AI (02) CONTENT requires AI (37)
+16,INVALID,2,AI (37) COUNT requires AI (02)
+17,INVALID,0,AI (414) LOC No.: '0200000000012' has a wrong check digit; expected 1
+18,INVALID,3,AI (01) and AI (02) must not be used together
+```
+
+## Convert between forms
+
+`gs1 convert --to hri|raw|dl <data>...` reads each input in any form: the human-readable form,
+raw data (`<GS>` or the 0x1D byte for FNC1), or a Digital Link URI (an input that starts with
+`http://` or `https://`). Then it prints the input in the requested form, one line per input.
+`raw` writes FNC1 as `<GS>`. `dl` follows the rules of `dl build`, and `--base` sets the base URI
+(only with `--to dl`). An input that does not parse, or a `dl` output without a primary key,
+prints `INVALID  <error>` and gives exit code 1. Association rules are not checked.
+
+```text
+$ gs1 convert --to raw --ref-year 2026 "(01)12000000000012(10)LOT-1(17)271130"
+011200000000001210LOT-1<GS>17271130
+$ gs1 convert --to hri "]C10112000000000012<GS>10LOT-1<GS>3724"
+(01)12000000000012(10)LOT-1(37)24
+$ gs1 convert --to hri --ref-year 2026 "https://id.example.com/01/12000000000012/22/DEMO-CPV-1/10/LOT-1?17=271130"
+(01)12000000000012(22)DEMO-CPV-1(10)LOT-1(17)271130
+```
 
 ## Sample output
 
@@ -222,8 +278,10 @@ GS1-128 barcode written by the Linux CI job with
 
 ![GS1-128 barcode for (01)12000000000012(17)271130(10)DEMO-LOT-1001(21)DEMO-SN-0042](docs/sample-gs1-128.svg)
 
-The Linux CI job also prints `parse --json` and `validate --json` output for the sample data
-and uploads all of it as the `samples` artifact.
+The Linux CI job also prints `parse --json`, `validate --json`, `validate --csv` and
+`convert --to dl` output for the sample data and uploads all of it as the `samples` artifact.
+The `demo` output does not change in round 2: an old CLI test pins the last demo line, so the
+new features have no demo lines. The CI job above shows them instead.
 
 ## Design notes
 
@@ -239,7 +297,12 @@ and uploads all of it as the `samples` artifact.
   accepted and shown as month-only. Real calendar checks include leap years.
 - **Characters.** AIs 10 and 21 accept GS1 AI encodable character set 82 only.
 - **Errors.** Functions return `Result<_, String>` with a message that names the AI and the rule.
-  This keeps the code small; a typed error enum is a possible later step.
+  This keeps the code small. For callers that must act on the kind of problem, `src/error.rs`
+  adds `Gs1Error { Check, Length, Syntax, Rule }`, each with the full message. `Display` gives
+  the exact old text. Only `check_digit::validate_typed` and `element::parse_typed` return it.
+  `validate_typed` builds each variant directly. `parse_typed` sorts the `parse` message by its
+  fixed wording (a wrong check digit is `Check`; a bad length is `Length`; all else is `Syntax`).
+  `Rule` is for messages from `rules::check`.
 - **Rules.** `src/rules.rs` holds two small tables (requires-any-of, invalid pairs). A rule
   matches an AI by code prefix, so `31` covers 3100-3105.
 - **Code 128.** `src/code128.rs` holds the 107 bar/space patterns. A unit test checks that each
@@ -282,12 +345,15 @@ and uploads all of it as the `samples` artifact.
 | 3400-3405 | GROSS WEIGHT (lb) | N6, last AI digit = decimal places |
 | 7003 | EXPIRY TIME | N10 YYMMDDhhmm (day 01-31, hour 00-23, minute 00-59), FNC1 |
 | 91-98 | INTERNAL | X..90, FNC1 |
+| 22 | CPV | X..20, FNC1 |
+| 254 | GLN EXTENSION COMPONENT | X..20, FNC1 |
 
 ## Limits
 
 - The code is compiled and tested only in GitHub Actions (`.github/workflows/ci.yml`, Linux and
-  Windows, stable Rust). The last run passed 67 unit tests and 28 CLI tests on both. The
-  check-digit, date and Code 128 test vectors were cross-checked with an independent script.
+  Windows, stable Rust). The round 2 code (106 unit tests and 39 CLI tests) was written without
+  a local Rust compiler and is verified only by that CI run. The check-digit, date and Code 128
+  test vectors were cross-checked with an independent script.
 - Only the AIs in the table above. Other AIs are rejected as "unknown or unsupported". AI 99
   (internal) is not supported, so that old behavior and tests stay the same.
 - `decode-symbols` reads symbol values, not images. It does not decode code set A or the
@@ -296,8 +362,11 @@ and uploads all of it as the `samples` artifact.
   output is valid Code 128 but can be a few symbols longer than needed.
 - The association rules are a subset of the GS1 rules. Rules that name unsupported AIs
   (for example 8006 or 8026) are not checked.
-- Digital Link: uncompressed URIs only; primary keys 01, 00 and 414 only; qualifier 22 and
-  254 are not supported. A `+` in a value is read as `+`, not as a space.
+- Digital Link: uncompressed URIs only; primary keys 01, 00 and 414 only; qualifiers 22, 10 and
+  21 (after 01) and 254 (after 414) only. A `+` in a value is read as `+`, not as a space.
+- No association rules are checked for AI 22 and AI 254.
+- `convert --to hri` prints values unescaped, like all HRI output. A value with `(` or `)` must
+  be escaped by hand before it is read back as HRI.
 - `sscc` accepts a company prefix of 4 to 12 digits; it does not check prefix ownership.
 
 ## Data

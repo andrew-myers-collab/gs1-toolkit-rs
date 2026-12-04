@@ -170,6 +170,33 @@ pub fn batch_json(file: &str, results: &[LineResult], ref_year: u32) -> String {
     )
 }
 
+/// Quote one CSV field when it holds a comma, a quote or a line break.
+/// A quote inside a quoted field is doubled.
+pub fn csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// CSV output for a batch: a header, then one row per data line.
+/// Columns: line, status (OK or INVALID), ai_count, errors (joined with "; ").
+pub fn batch_csv(results: &[LineResult]) -> String {
+    let mut out = String::from("line,status,ai_count,errors\n");
+    for r in results {
+        let status = if r.is_valid() { "OK" } else { "INVALID" };
+        out.push_str(&format!(
+            "{},{},{},{}\n",
+            r.line,
+            status,
+            r.elements.len(),
+            csv_field(&r.all_errors().join("; "))
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +255,45 @@ mod tests {
             "{\"file\":\"x.txt\",\"summary\":{\"lines\":3,\"valid\":1,\"invalid\":2},\"results\":[{\"line\":3,"
         ), "{}", j);
         assert!(j.ends_with("]}"), "{}", j);
+    }
+
+    // ---- Round 2: CSV ----
+
+    #[test]
+    fn report_csv_header_and_valid_row() {
+        let results = check_text("# c\n(01)12000000000012(10)LOT-1\n", Y, true);
+        assert_eq!(batch_csv(&results), "line,status,ai_count,errors\n2,OK,2,\n");
+        assert_eq!(batch_csv(&[]), "line,status,ai_count,errors\n");
+    }
+
+    #[test]
+    fn report_csv_quoting() {
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field(""), "");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        // A comma in a value that is too long shows up in the error text.
+        let line = format!("(10)A,{}", "B".repeat(20));
+        let results = check_text(&line, Y, false);
+        assert_eq!(
+            batch_csv(&results),
+            format!(
+                "line,status,ai_count,errors\n1,INVALID,0,\"AI (10) BATCH/LOT: value 'A,{}' has 22 characters; it must have 1 to 20\"\n",
+                "B".repeat(20)
+            )
+        );
+    }
+
+    #[test]
+    fn report_csv_invalid_row() {
+        let text = "(00)002000000000000011\n(10)LOT-1(17)271130\n(01)12000000000013\n";
+        let csv = batch_csv(&check_text(text, Y, true));
+        assert_eq!(
+            csv,
+            "line,status,ai_count,errors\n\
+             1,OK,1,\n\
+             2,INVALID,2,AI (10) BATCH/LOT requires AI (01) or (02); AI (17) USE BY OR EXPIRY requires AI (01) or (02)\n\
+             3,INVALID,0,AI (01) GTIN: '12000000000013' has a wrong check digit; expected 2\n"
+        );
     }
 }
