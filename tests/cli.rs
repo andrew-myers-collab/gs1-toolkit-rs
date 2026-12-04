@@ -370,3 +370,115 @@ fn cli_decode_symbols_exit_codes() {
     let o = gs1(&["decode-symbols", "--frob", "105"]);
     assert_eq!(o.code, 2);
 }
+
+// ---- Upgrade round 2 ----
+
+#[test]
+fn cli_dl_qualifiers_22_and_254() {
+    let o = gs1(&["dl", "build", "--ref-year", "2026", "10=LOT-1", "22=DEMO-CPV-1", "01=12000000000012"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "https://id.example.com/01/12000000000012/22/DEMO-CPV-1/10/LOT-1\n");
+    let o = gs1(&["dl", "build", "414=0200000000011", "254=DEMO-EXT-1"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "https://id.example.com/414/0200000000011/254/DEMO-EXT-1\n");
+    let o = gs1(&["dl", "parse", "https://id.example.com/414/0200000000011/254/DEMO-EXT-1"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert!(o.stdout.contains("  (254) GLN EXTENSION COMPONENT: DEMO-EXT-1\n"), "{}", o.stdout);
+}
+
+#[test]
+fn cli_validate_csv_output() {
+    let o = gs1(&["validate", "--csv", "--ref-year", "2026", BATCH]);
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert!(o.stdout.starts_with("line,status,ai_count,errors\n6,OK,7,\n"), "{}", o.stdout);
+    assert!(o.stdout.contains("\n15,INVALID,2,AI (02) CONTENT requires AI (37)\n"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("\n17,INVALID,0,AI (414) LOC No.: '0200000000012' has a wrong check digit; expected 1\n"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(o.stdout.lines().count(), 8, "{}", o.stdout);
+}
+
+#[test]
+fn cli_validate_csv_quotes_fields() {
+    let p = temp_path("csv-quote.txt");
+    let lot = format!("A,\"{}", "B".repeat(25));
+    std::fs::write(&p, format!("(01)12000000000012(10){}\n", lot)).unwrap();
+    let o = gs1(&["validate", "--csv", p.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&p);
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    // The field has a comma and a quote: it is quoted and the quote is doubled.
+    assert_eq!(
+        o.stdout,
+        format!(
+            "line,status,ai_count,errors\n1,INVALID,0,\"AI (10) BATCH/LOT: value 'A,\"\"{}' has 28 characters; it must have 1 to 20\"\n",
+            "B".repeat(25)
+        )
+    );
+}
+
+#[test]
+fn cli_validate_json_and_csv_exits_two() {
+    let o = gs1(&["validate", "--json", "--csv", BATCH]);
+    assert_eq!(o.code, 2);
+    assert!(o.stderr.contains("--json and --csv cannot be used together"), "{}", o.stderr);
+    assert_eq!(o.stdout, "");
+}
+
+#[test]
+fn cli_convert_hri_to_raw() {
+    let o = gs1(&["convert", "--to", "raw", "--ref-year", "2026", "(01)12000000000012(10)LOT-1(17)271130"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "011200000000001210LOT-1<GS>17271130\n");
+}
+
+#[test]
+fn cli_convert_raw_to_hri() {
+    let o = gs1(&["convert", "--to", "hri", "--ref-year", "2026", "]C10112000000000012<GS>10LOT-1<GS>3724"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "(01)12000000000012(10)LOT-1(37)24\n");
+}
+
+#[test]
+fn cli_convert_hri_to_dl() {
+    let o = gs1(&["convert", "--to", "dl", "--ref-year", "2026", "(01)12000000000012(10)LOT-1(17)271130"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "https://id.example.com/01/12000000000012/10/LOT-1?17=271130\n");
+    let o = gs1(&["convert", "--to", "dl", "--base", "https://x.example/", "(01)12000000000012(21)S1"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "https://x.example/01/12000000000012/21/S1\n");
+}
+
+#[test]
+fn cli_convert_dl_to_hri() {
+    let o = gs1(&[
+        "convert",
+        "--to",
+        "hri",
+        "--ref-year",
+        "2026",
+        "https://id.example.com/01/12000000000012/22/DEMO-CPV-1/10/LOT-1?17=271130",
+    ]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.stdout, "(01)12000000000012(22)DEMO-CPV-1(10)LOT-1(17)271130\n");
+}
+
+#[test]
+fn cli_convert_invalid_input_exits_one() {
+    let o = gs1(&["convert", "--to", "raw", "(10)LOT-1", "(01)12000000000013"]);
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert_eq!(
+        o.stdout,
+        "10LOT-1\nINVALID  AI (01) GTIN: '12000000000013' has a wrong check digit; expected 2\n"
+    );
+    // No primary key for a Digital Link.
+    let o = gs1(&["convert", "--to", "dl", "(10)LOT-1"]);
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert!(o.stdout.contains("needs a primary key"), "{}", o.stdout);
+    // Usage errors exit 2.
+    assert_eq!(gs1(&["convert", "(10)LOT-1"]).code, 2);
+    assert_eq!(gs1(&["convert", "--to", "xml", "(10)LOT-1"]).code, 2);
+    assert_eq!(gs1(&["convert", "--to", "raw"]).code, 2);
+    assert_eq!(gs1(&["convert", "--to", "raw", "--base", "https://x.example", "(10)LOT-1"]).code, 2);
+}

@@ -3,7 +3,7 @@
 //! Form: `https://<domain>[/<prefix>]/<primary AI>/<value>[/<qualifier AI>/<value>...][?<AI>=<value>&...]`
 //!
 //! - Primary keys: 01 (GTIN), 00 (SSCC), 414 (GLN).
-//! - Path qualifiers: after 01 only, 10 then 21, in that order.
+//! - Path qualifiers: after 01, 22 then 10 then 21; after 414, 254.
 //! - Other AIs go in the query string. Query keys that are not digits (for
 //!   example `linkType`) are ignored.
 //! - Values are percent-encoded. A GTIN-8/12/13 after 01 is padded to 14 digits.
@@ -16,10 +16,13 @@ pub const DEFAULT_BASE: &str = "https://id.example.com";
 
 const PRIMARY_KEYS: &[&str] = &["01", "00", "414"];
 
-/// Path qualifiers allowed after a primary key, in the required order.
+/// Path qualifiers allowed after a primary key, in the required order
+/// (GS1 Digital Link: 01 then 22, 10, 21; 414 then 254).
 fn qualifiers(primary: &str) -> &'static [&'static str] {
     if primary == "01" {
-        &["10", "21"]
+        &["22", "10", "21"]
+    } else if primary == "414" {
+        &["254"]
     } else {
         &[]
     }
@@ -339,5 +342,82 @@ mod tests {
         assert!(parse("https://id.example.com/00/002000000000000011/10/L", Y).is_err());
         assert!(parse("https://id.example.com/01/12000000000012?99=X", Y).is_err());
         assert!(parse("https://id.example.com/01/12000000000012?17=271332", Y).is_err());
+    }
+
+    // ---- Round 2: qualifiers 22 and 254 ----
+
+    #[test]
+    fn dl_build_and_parse_ai_22() {
+        let input = pairs(&[
+            ("01", "12000000000012"),
+            ("22", "DEMO-CPV-1"),
+            ("10", "LOT-1"),
+            ("21", "SN-1"),
+        ]);
+        let uri = build(&input, DEFAULT_BASE, Y).unwrap();
+        assert_eq!(uri, "https://id.example.com/01/12000000000012/22/DEMO-CPV-1/10/LOT-1/21/SN-1");
+        assert_eq!(as_pairs(&parse(&uri, Y).unwrap()), input);
+    }
+
+    #[test]
+    fn dl_build_and_parse_ai_254() {
+        let input = pairs(&[("414", "0200000000011"), ("254", "DEMO-EXT-1")]);
+        let uri = build(&input, DEFAULT_BASE, Y).unwrap();
+        assert_eq!(uri, "https://id.example.com/414/0200000000011/254/DEMO-EXT-1");
+        assert_eq!(as_pairs(&parse(&uri, Y).unwrap()), input);
+        // 254 is a qualifier of 414 only: after 01 it goes in the query string.
+        let uri = build(&pairs(&[("01", "12000000000012"), ("254", "E1")]), DEFAULT_BASE, Y).unwrap();
+        assert_eq!(uri, "https://id.example.com/01/12000000000012?254=E1");
+        assert!(parse("https://id.example.com/01/12000000000012/254/E1", Y).is_err());
+    }
+
+    #[test]
+    fn dl_qualifier_order() {
+        // Input order does not matter: the path is always 22, 10, 21.
+        let uri = build(
+            &pairs(&[("21", "SN-1"), ("10", "LOT-1"), ("17", "271130"), ("22", "CPV-1"), ("01", "12000000000012")]),
+            DEFAULT_BASE,
+            Y,
+        )
+        .unwrap();
+        assert_eq!(uri, "https://id.example.com/01/12000000000012/22/CPV-1/10/LOT-1/21/SN-1?17=271130");
+        // In the path, 22 must come before 10 and 21.
+        let err = parse("https://id.example.com/01/12000000000012/10/LOT-1/22/CPV-1", Y).unwrap_err();
+        assert_eq!(err, "AI (22) is not allowed in the path after AI (01); allowed in order: 22, 10, 21");
+        let err = parse("https://id.example.com/414/0200000000011/22/CPV-1", Y).unwrap_err();
+        assert_eq!(err, "AI (22) is not allowed in the path after AI (414); allowed in order: 254");
+    }
+
+    #[test]
+    fn dl_percent_encoding_in_22() {
+        let input = pairs(&[("01", "12000000000012"), ("22", "CPV/1&A")]);
+        let uri = build(&input, DEFAULT_BASE, Y).unwrap();
+        assert_eq!(uri, "https://id.example.com/01/12000000000012/22/CPV%2F1%26A");
+        assert_eq!(as_pairs(&parse(&uri, Y).unwrap()), input);
+    }
+
+    #[test]
+    fn dl_unknown_order_in_query_still_parses() {
+        // The query string has no fixed order, and non-AI keys are ignored.
+        let v = parse(
+            "https://id.example.com/01/12000000000012?linkType=all&21=SN-1&17=271130&22=CPV-1&10=LOT-1",
+            Y,
+        )
+        .unwrap();
+        assert_eq!(
+            as_pairs(&v),
+            pairs(&[("01", "12000000000012"), ("21", "SN-1"), ("17", "271130"), ("22", "CPV-1"), ("10", "LOT-1")])
+        );
+    }
+
+    #[test]
+    fn dl_old_01_10_21_text_unchanged() {
+        let uri = build(
+            &pairs(&[("01", "12000000000012"), ("10", "DEMO-LOT-1001"), ("17", "271130"), ("21", "DEMO-SN-0042")]),
+            DEFAULT_BASE,
+            Y,
+        )
+        .unwrap();
+        assert_eq!(uri, "https://id.example.com/01/12000000000012/10/DEMO-LOT-1001/21/DEMO-SN-0042?17=271130");
     }
 }

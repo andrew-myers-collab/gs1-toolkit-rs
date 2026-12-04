@@ -99,6 +99,9 @@ pub static AIS: &[AiDef] = &[
     AiDef { code: "96", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
     AiDef { code: "97", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
     AiDef { code: "98", title: "INTERNAL", min_len: 1, max_len: 90, predefined: false, kind: Kind::Text },
+    // Round 2 additions: Digital Link key qualifiers (Release 26.0: N2+X..20 and N3+X..20, FNC1).
+    AiDef { code: "22", title: "CPV", min_len: 1, max_len: 20, predefined: false, kind: Kind::Text },
+    AiDef { code: "254", title: "GLN EXTENSION COMPONENT", min_len: 1, max_len: 20, predefined: false, kind: Kind::Text },
 ];
 
 /// Find an AI by its exact code, for example "01" or "3102".
@@ -219,5 +222,23 @@ mod tests {
         assert_eq!(match_prefix("70032611301430").unwrap().code, "7003");
         assert!(match_prefix("3406000000").is_none());
         assert!(match_prefix("7004").is_none());
+    }
+
+    #[test]
+    fn ai_lookup_finds_round2_codes() {
+        let d = lookup("22").unwrap();
+        assert_eq!((d.title, d.min_len, d.max_len, d.predefined, d.kind), ("CPV", 1, 20, false, Kind::Text));
+        let d = lookup("254").unwrap();
+        assert_eq!(
+            (d.title, d.min_len, d.max_len, d.predefined, d.kind),
+            ("GLN EXTENSION COMPONENT", 1, 20, false, Kind::Text)
+        );
+        assert_eq!(match_prefix("22DEMO").unwrap().code, "22");
+        assert_eq!(match_prefix("254DEMO").unwrap().code, "254");
+        // The old neighbors still match as before.
+        assert_eq!(match_prefix("2001").unwrap().code, "20");
+        assert_eq!(match_prefix("21SN").unwrap().code, "21");
+        assert_eq!(match_prefix("2401X").unwrap().code, "240");
+        assert!(match_prefix("255X").is_none());
     }
 }

@@ -33,8 +33,11 @@ jobs:
             01=12000000000012 17=271130 10=DEMO-LOT-1001 21=DEMO-SN-0042
           cargo run --quiet -- parse --json --rules --ref-year 2026 \
             "(01)12000000000012(17)271130(10)DEMO-LOT-1001(21)DEMO-SN-0042" | tee ci-out/parse.json
+          cargo run --quiet -- convert --to dl --ref-year 2026 \
+            "(01)12000000000012(22)DEMO-CPV-1(10)DEMO-LOT-1001(17)271130" | tee ci-out/convert.txt
           # The sample batch has invalid lines on purpose, so exit code 1 is expected.
           set +e
+          cargo run --quiet -- validate --csv --ref-year 2026 samples/batch.txt | tee ci-out/validate.csv
           cargo run --quiet -- validate --json --ref-year 2026 samples/batch.txt > ci-out/validate.json
           code=$?
           cargo run --quiet -- validate --ref-year 2026 samples/batch.txt | tail -n 1 | tee ci-out/validate-summary.txt

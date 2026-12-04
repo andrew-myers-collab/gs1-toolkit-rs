@@ -8,6 +8,7 @@
 use crate::ai::{self, AiDef, Kind};
 use crate::check_digit;
 use crate::date;
+use crate::error::Gs1Error;
 
 /// The FNC1 separator in transmitted data (ASCII group separator).
 pub const GS: char = '\u{1d}';
@@ -243,6 +244,34 @@ pub fn parse(input: &str, ref_year: u32) -> Result<Vec<Element>, String> {
         parse_hri(&cleaned, ref_year)
     } else {
         parse_raw(&cleaned, ref_year)
+    }
+}
+
+/// Same as `parse`, but the error tells the kind of problem.
+/// The message text is the same as the `String` error of `parse`.
+pub fn parse_typed(input: &str, ref_year: u32) -> Result<Vec<Element>, Gs1Error> {
+    match parse(input, ref_year) {
+        Ok(v) => Ok(v),
+        Err(msg) => Err(classify(msg)),
+    }
+}
+
+/// Sort a `parse` error message into a `Gs1Error` variant by its fixed wording.
+fn classify(msg: String) -> Gs1Error {
+    // The last clause of a message names the rule that failed.
+    let last: String = match msg.rfind("; ") {
+        Some(p) => msg[p + 2..].to_string(),
+        None => String::new(),
+    };
+    let starts_with_ai = msg.starts_with("AI (");
+    let is_check = starts_with_ai && msg.contains(" has a wrong check digit; ") && last.starts_with("expected ");
+    let is_length = starts_with_ai && (last.starts_with("it must have ") || msg.contains(": needs "));
+    if is_check {
+        Gs1Error::Check(msg)
+    } else if is_length {
+        Gs1Error::Length(msg)
+    } else {
+        Gs1Error::Syntax(msg)
     }
 }
 
@@ -711,5 +740,36 @@ mod tests {
             "AI (01) GTIN: value '12000000000012 ' has 15 characters; it must have exactly 14"
         );
         assert_eq!(unescape_value("LOT-1").unwrap(), "LOT-1");
+    }
+
+    // ---- Round 2: AI 22 and AI 254 ----
+
+    #[test]
+    fn element_ai_22_good_and_bad() {
+        let v = parse("(01)12000000000012(22)DEMO-CPV-1", Y).unwrap();
+        assert_eq!(describe(&v[1], Y), "(22) CPV: DEMO-CPV-1");
+        assert!(parse(&format!("(22){}", "C".repeat(20)), Y).is_ok());
+        let err = parse(&format!("(22){}", "C".repeat(21)), Y).unwrap_err();
+        assert!(err.contains("has 21 characters; it must have 1 to 20"), "{}", err);
+        let err = parse("(22)CPV 1", Y).unwrap_err();
+        assert!(err.contains("not in GS1 character set 82"), "{}", err);
+        // Variable length: FNC1 after 22 when it is not last.
+        let b = build(&pairs(&[("22", "CPV-1"), ("10", "L1")]), Y).unwrap();
+        assert_eq!(b.raw, "22CPV-1\u{1d}10L1");
+        assert_eq!(codes(&parse_raw(&b.raw, Y).unwrap()), vec!["22", "10"]);
+    }
+
+    #[test]
+    fn element_ai_254_good_and_bad() {
+        let v = parse("(414)0200000000011(254)DEMO-EXT-1", Y).unwrap();
+        assert_eq!(describe(&v[1], Y), "(254) GLN EXTENSION COMPONENT: DEMO-EXT-1");
+        assert!(parse(&format!("(254){}", "E".repeat(20)), Y).is_ok());
+        let err = parse(&format!("(254){}", "E".repeat(21)), Y).unwrap_err();
+        assert!(err.contains("has 21 characters; it must have 1 to 20"), "{}", err);
+        let err = parse("(254)EXT#1", Y).unwrap_err();
+        assert!(err.contains("not in GS1 character set 82"), "{}", err);
+        let b = build(&pairs(&[("254", "EXT-1"), ("414", "0200000000011")]), Y).unwrap();
+        assert_eq!(b.raw, "254EXT-1\u{1d}4140200000000011");
+        assert_eq!(codes(&parse_raw(&b.raw, Y).unwrap()), vec!["254", "414"]);
     }
 }

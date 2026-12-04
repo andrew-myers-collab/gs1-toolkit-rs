@@ -14,7 +14,7 @@ USAGE:
                                        Parse element strings and show them
   gs1 build [--ref-year <yyyy>] <AI=value>...
                                        Build an element string
-  gs1 validate [--ref-year <yyyy>] [--no-rules] [--json] <file>
+  gs1 validate [--ref-year <yyyy>] [--no-rules] [--json | --csv] <file>
                                        Check each line of a file and print a summary
   gs1 dl parse [--ref-year <yyyy>] [--json] <uri>...
                                        Parse GS1 Digital Link URIs
@@ -24,6 +24,8 @@ USAGE:
                                        Draw a GS1-128 barcode as SVG
   gs1 decode-symbols [--ref-year <yyyy>] \"<values>\"
                                        Decode Code 128 symbol values (as 'barcode' gives them)
+  gs1 convert --to hri|raw|dl [--base <uri>] [--ref-year <yyyy>] <data>...
+                                       Convert element strings or Digital Link URIs to another form
   gs1 demo                             Run the demo on the built-in sample data
   gs1 help                             Show this text
 
@@ -31,6 +33,7 @@ OPTIONS:
   --rules      also check AI association rules (for example, AI 02 requires AI 37)
   --no-rules   do not check association rules ('validate' checks them by default)
   --json       print JSON instead of text
+  --csv        'validate' only: print CSV (line,status,ai_count,errors) instead of text
 
 DATA FORMS:
   (01)12000000000012(10)LOT-1          human-readable form with AIs in brackets
@@ -165,6 +168,7 @@ fn run(mut args: Vec<String>) -> Result<u8, String> {
         "dl" => cmd_dl(args),
         "barcode" => cmd_barcode(args),
         "decode-symbols" => cmd_decode_symbols(args),
+        "convert" => cmd_convert(args),
         "demo" => cmd_demo(),
         other => Err(format!("unknown command '{}'", other)),
     }
@@ -263,8 +267,12 @@ fn cmd_build(args: &[String], ref_year: u32) -> Result<u8, String> {
 fn cmd_validate(mut args: Vec<String>) -> Result<u8, String> {
     let ref_year = ref_year_opt(&mut args)?;
     let as_json = take_flag(&mut args, "--json");
+    let as_csv = take_flag(&mut args, "--csv");
     let no_rules = take_flag(&mut args, "--no-rules");
     no_unknown_opts(&args)?;
+    if as_json && as_csv {
+        return Err("--json and --csv cannot be used together".to_string());
+    }
     if args.len() != 1 {
         return Err("validate needs exactly one file".to_string());
     }
@@ -276,6 +284,8 @@ fn cmd_validate(mut args: Vec<String>) -> Result<u8, String> {
     }
     if as_json {
         println!("{}", report::batch_json(path, &results, ref_year));
+    } else if as_csv {
+        print!("{}", report::batch_csv(&results));
     } else {
         print!("{}", report::batch_text(&results));
     }
@@ -402,6 +412,62 @@ fn cmd_decode_symbols(mut args: Vec<String>) -> Result<u8, String> {
     }
     print_result(&result, ref_year);
     Ok(exit_code(&[result]))
+}
+
+fn cmd_convert(mut args: Vec<String>) -> Result<u8, String> {
+    let to = match take_opt(&mut args, "--to")? {
+        Some(t) => t,
+        None => return Err("convert needs --to hri, raw or dl".to_string()),
+    };
+    let base = take_opt(&mut args, "--base")?;
+    let ref_year = ref_year_opt(&mut args)?;
+    no_unknown_opts(&args)?;
+    if to != "hri" && to != "raw" && to != "dl" {
+        return Err(format!("--to must be hri, raw or dl, found '{}'", to));
+    }
+    if base.is_some() && to != "dl" {
+        return Err("--base works only with --to dl".to_string());
+    }
+    let base = match base {
+        Some(b) => b,
+        None => dl::DEFAULT_BASE.to_string(),
+    };
+    if args.is_empty() {
+        return Err("convert needs at least one input".to_string());
+    }
+    let mut bad = false;
+    for input in &args {
+        match convert_one(input, &to, &base, ref_year) {
+            Ok(text) => println!("{}", text),
+            Err(e) => {
+                println!("INVALID  {}", e);
+                bad = true;
+            }
+        }
+    }
+    Ok(if bad { 1 } else { 0 })
+}
+
+/// Parse one input in any form (HRI, raw or Digital Link URI) and render it in the form `to`.
+fn convert_one(input: &str, to: &str, base: &str, ref_year: u32) -> Result<String, String> {
+    let trimmed = input.trim();
+    let elements = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        dl::parse(trimmed, ref_year)?
+    } else {
+        element::parse(trimmed, ref_year)?
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for e in &elements {
+        pairs.push((e.def.code.to_string(), e.value.clone()));
+    }
+    if to == "hri" {
+        Ok(hri_of(&elements))
+    } else if to == "raw" {
+        let built = element::build(&pairs, ref_year)?;
+        Ok(built.raw_display())
+    } else {
+        dl::build(&pairs, base, ref_year)
+    }
 }
 
 /// Human-readable form of a list of elements.

@@ -3,6 +3,8 @@
 //! Weights start at 3 on the digit next to the check digit and then
 //! alternate 3, 1, 3, 1 ... toward the left.
 
+use crate::error::Gs1Error;
+
 /// Return true when every byte is an ASCII digit and the string is not empty.
 pub fn all_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
@@ -56,29 +58,40 @@ pub fn key_name(len: usize) -> Option<&'static str> {
 
 /// Validate a GTIN-8/12/13/14 or SSCC-18. Return the key name when valid.
 pub fn validate(code: &str) -> Result<&'static str, String> {
+    match validate_typed(code) {
+        Ok(name) => Ok(name),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Same as `validate`, but the error tells the kind of problem.
+pub fn validate_typed(code: &str) -> Result<&'static str, Gs1Error> {
     if !all_digits(code) {
-        return Err(format!("'{}' must contain digits only", code));
+        return Err(Gs1Error::Syntax(format!("'{}' must contain digits only", code)));
     }
     let name = match key_name(code.len()) {
         Some(n) => n,
         None => {
-            return Err(format!(
+            return Err(Gs1Error::Length(format!(
                 "length {} is not a GTIN-8/12/13/14 or SSCC-18 length",
                 code.len()
-            ))
+            )))
         }
     };
-    let (body, _) = code.split_at(code.len() - 1);
-    let expected = compute(body)?;
-    if verify(code)? {
+    let (body, last) = code.split_at(code.len() - 1);
+    // The body has 7 or more digits here, so compute cannot fail.
+    let expected = match compute(body) {
+        Ok(d) => d,
+        Err(e) => return Err(Gs1Error::Syntax(e)),
+    };
+    let actual = last.as_bytes()[0] - b'0';
+    if expected == actual {
         Ok(name)
     } else {
-        Err(format!(
+        Err(Gs1Error::Check(format!(
             "{} check digit is wrong: expected {}, found {}",
-            name,
-            expected,
-            &code[code.len() - 1..]
-        ))
+            name, expected, last
+        )))
     }
 }
 
